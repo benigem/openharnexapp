@@ -162,3 +162,44 @@ test('Gemini adapter streams SSE via x-goog-api-key header without exposing key 
     assert.equal(usage.totalTokens, 14);
   });
 });
+
+test('OpenAI adapter normalizes pasted /chat/completions URLs and retries without stream_options on HTTP 400', async () => {
+  let attempt = 0;
+  await withMockUpstream((req, res, body) => {
+    assert.equal(req.url, '/v1/chat/completions');
+    const parsed = JSON.parse(body) as { stream_options?: unknown };
+    attempt += 1;
+    if (attempt === 1 && parsed.stream_options) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'Unknown field: stream_options' } }));
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    res.write('data: {"choices":[{"delta":{"content":"Fallback OK"}}]}\n\n');
+    res.write('data: [DONE]\n\n');
+    res.end();
+  }, async (baseUrl) => {
+    const adapter = getProviderAdapter('OPENAI_COMPATIBLE');
+    const chunks: string[] = [];
+    await adapter.streamChat(
+      {
+        providerType: 'OPENAI_COMPATIBLE',
+        baseUrl: `${baseUrl}/v1/chat/completions/`,
+        apiKey: 'sk-proxy-test',
+        customHeaders: {},
+        defaultParams: {},
+      },
+      {
+        modelId: 'custom-model',
+        messages: [{ role: 'user', content: 'Test' }],
+        stream: true,
+      },
+      (ev) => {
+        if (ev.type === 'delta') chunks.push(ev.text);
+      }
+    );
+    assert.equal(attempt, 2);
+    assert.equal(chunks.join(''), 'Fallback OK');
+  });
+});
+

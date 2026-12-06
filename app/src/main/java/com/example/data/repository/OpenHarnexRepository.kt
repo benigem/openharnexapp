@@ -344,6 +344,20 @@ class OpenHarnexRepository(
             "Base URL must start with http:// or https://"
         }
 
+        val resolvedInitialModels = initialModel.split(",")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .ifEmpty {
+                if (existingId == null) {
+                    com.example.domain.model.BUILT_IN_PROVIDER_PRESETS
+                        .firstOrNull { it.name.equals(name.trim(), ignoreCase = true) }
+                        ?.defaultModels
+                        ?: emptyList()
+                } else {
+                    emptyList()
+                }
+            }
+
         val prefs = settingsStore.getAuthPrefs()
         if (prefs.workspaceMode == WorkspaceMode.CLOUD_BACKEND) {
             val saved = if (existingId == null) {
@@ -356,7 +370,7 @@ class OpenHarnexRepository(
                     providerType,
                     cleanBaseUrl,
                     apiKey.trim(),
-                    initialModel.split(",").map { it.trim() }.filter { it.isNotEmpty() },
+                    resolvedInitialModels,
                     isEnabled
                 )
             } else {
@@ -408,10 +422,9 @@ class OpenHarnexRepository(
         )
         db.providerDao().upsert(entity)
 
-        if (initialModel.isNotBlank()) {
-            val modelNames = initialModel.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+        if (resolvedInitialModels.isNotEmpty()) {
             val hasDefault = db.modelDao().listAll(user.id).any { it.isDefault }
-            modelNames.forEachIndexed { idx, mId ->
+            resolvedInitialModels.forEachIndexed { idx, mId ->
                 if (db.modelDao().findByProviderAndModel(user.id, entity.id, mId) == null) {
                     db.modelDao().upsert(
                         AiModelEntity(

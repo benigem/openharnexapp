@@ -1,20 +1,26 @@
 package com.example.ui.screens
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -22,7 +28,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -30,7 +36,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -41,40 +47,22 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.automirrored.outlined.CallMade
 import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.AttachFile
-import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Stop
-import androidx.compose.material3.CenterAlignedTopAppBar
-import androidx.compose.material3.DrawerValue
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalDrawerSheet
-import androidx.compose.material3.ModalNavigationDrawer
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.PermanentDrawerSheet
-import androidx.compose.material3.PermanentNavigationDrawer
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
-import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -83,30 +71,37 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.domain.model.AiModel
 import com.example.domain.model.ChatMessage
 import com.example.domain.model.Conversation
+import com.example.domain.model.EffortLevel
 import com.example.domain.model.MessageAttachment
 import com.example.domain.model.MessageRole
 import com.example.domain.model.MessageStatus
 import com.example.domain.model.ProviderConfig
-import com.example.ui.components.ModelPickerSheet
+import com.example.domain.model.WorkspaceMode
+import com.example.ui.components.ChatComposer
+import com.example.ui.components.CollapsedSidebarRail
+import com.example.ui.components.HalftoneHeaderCanvas
+import com.example.ui.components.OpenHarnexActionPill
+import com.example.ui.components.OpenHarnexBrandLogo
 import com.example.ui.components.SidebarContent
 import com.example.ui.i18n.AppStrings
 import com.example.ui.theme.JetBrainsMonoFontFamily
-import kotlinx.coroutines.launch
+import com.example.ui.theme.harnexColors
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatScreen(
     strings: AppStrings,
     userDisplayName: String,
+    workspaceMode: WorkspaceMode,
+    effortLevel: EffortLevel,
     conversations: List<Conversation>,
     activeConversationId: String?,
     searchQuery: String,
@@ -123,7 +118,9 @@ fun ChatScreen(
     onRenameConversation: (String, String) -> Unit,
     onTogglePin: (String, Boolean) -> Unit,
     onDeleteConversation: (String) -> Unit,
+    onSelectProvider: (String) -> Unit,
     onSelectModel: (String, String) -> Unit,
+    onSelectEffort: (EffortLevel) -> Unit,
     onAttachDocument: (Uri) -> Unit,
     onRemoveAttachment: (Int) -> Unit,
     onSendMessage: (String) -> Unit,
@@ -134,140 +131,250 @@ fun ChatScreen(
     onNavigateSettings: () -> Unit,
     onNavigateAccount: () -> Unit
 ) {
-    val drawerState = rememberDrawerState(DrawerValue.Closed)
-    val scope = rememberCoroutineScope()
-    var showModelPicker by remember { mutableStateOf(false) }
+    var mobileDrawerOpen by remember { mutableStateOf(false) }
+    var desktopSidebarExpanded by rememberSaveable { mutableStateOf(true) }
 
     val activeModel = remember(models, selectedProviderId, selectedModelId) {
         models.firstOrNull { it.providerId == selectedProviderId && it.modelId == selectedModelId }
     }
-
-    val sidebar: @Composable () -> Unit = {
-        SidebarContent(
-            strings = strings,
-            conversations = conversations,
-            activeConversationId = activeConversationId,
-            searchQuery = searchQuery,
-            userDisplayName = userDisplayName,
-            onSearchChange = onSearchChange,
-            onNewChat = {
-                onNewChat()
-                scope.launch { drawerState.close() }
-            },
-            onSelectConversation = { id ->
-                onSelectConversation(id)
-                scope.launch { drawerState.close() }
-            },
-            onRenameConversation = onRenameConversation,
-            onTogglePin = onTogglePin,
-            onDeleteConversation = onDeleteConversation,
-            onNavigateProviders = {
-                scope.launch { drawerState.close() }
-                onNavigateProviders()
-            },
-            onNavigateModels = {
-                scope.launch { drawerState.close() }
-                onNavigateModels()
-            },
-            onNavigateSettings = {
-                scope.launch { drawerState.close() }
-                onNavigateSettings()
-            },
-            onNavigateAccount = {
-                scope.launch { drawerState.close() }
-                onNavigateAccount()
-            },
-            modifier = Modifier.width(300.dp)
-        )
+    val activeConversation = remember(conversations, activeConversationId) {
+        conversations.firstOrNull { it.id == activeConversationId }
     }
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+    if (mobileDrawerOpen) {
+        BackHandler { mobileDrawerOpen = false }
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.harnexColors.outerShell)
+    ) {
         val isWideScreen = maxWidth >= 840.dp
 
-        val mainContent: @Composable () -> Unit = {
-            ChatMainPane(
-                strings = strings,
-                isWideScreen = isWideScreen,
-                messages = messages,
-                providers = providers,
-                activeModel = activeModel,
-                isStreaming = isStreaming,
-                pendingAttachments = pendingAttachments,
-                onOpenDrawer = { scope.launch { drawerState.open() } },
-                onNewChat = onNewChat,
-                onOpenModelPicker = { showModelPicker = true },
-                onAttachDocument = onAttachDocument,
-                onRemoveAttachment = onRemoveAttachment,
-                onSendMessage = onSendMessage,
-                onStopGeneration = onStopGeneration,
-                onRetryLast = onRetryLast,
-                onNavigateProviders = onNavigateProviders
-            )
-        }
-
         if (isWideScreen) {
-            PermanentNavigationDrawer(
-                drawerContent = {
-                    PermanentDrawerSheet(
-                        drawerContainerColor = MaterialTheme.colorScheme.surface,
-                        modifier = Modifier.width(300.dp)
-                    ) { sidebar() }
+            val sidebarWidth by animateDpAsState(
+                targetValue = if (desktopSidebarExpanded) 264.dp else 60.dp,
+                animationSpec = tween(220, easing = FastOutSlowInEasing),
+                label = "sidebar_width"
+            )
+            Row(modifier = Modifier.fillMaxSize()) {
+                Box(modifier = Modifier.width(sidebarWidth).fillMaxHeight()) {
+                    if (desktopSidebarExpanded) {
+                        SidebarContent(
+                            strings = strings,
+                            conversations = conversations,
+                            activeConversationId = activeConversationId,
+                            searchQuery = searchQuery,
+                            userDisplayName = userDisplayName,
+                            workspaceMode = workspaceMode,
+                            onSearchChange = onSearchChange,
+                            onNewChat = onNewChat,
+                            onSelectConversation = onSelectConversation,
+                            onRenameConversation = onRenameConversation,
+                            onTogglePin = onTogglePin,
+                            onDeleteConversation = onDeleteConversation,
+                            onNavigateProviders = onNavigateProviders,
+                            onNavigateModels = onNavigateModels,
+                            onNavigateSettings = onNavigateSettings,
+                            onNavigateAccount = onNavigateAccount,
+                            onToggleCollapse = { desktopSidebarExpanded = false },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    } else {
+                        CollapsedSidebarRail(
+                            strings = strings,
+                            userDisplayName = userDisplayName,
+                            onExpand = { desktopSidebarExpanded = true },
+                            onNewChat = onNewChat,
+                            onNavigateProviders = onNavigateProviders,
+                            onNavigateModels = onNavigateModels,
+                            onNavigateSettings = onNavigateSettings,
+                            onNavigateAccount = onNavigateAccount
+                        )
+                    }
                 }
-            ) {
-                mainContent()
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
+                        .padding(top = 8.dp, end = 8.dp, bottom = 8.dp)
+                ) {
+                    ChatWorkspaceFrame(
+                        strings = strings,
+                        isWideScreen = true,
+                        conversationTitle = activeConversation?.title,
+                        messages = messages,
+                        providers = providers,
+                        models = models,
+                        selectedProviderId = selectedProviderId,
+                        selectedModelId = selectedModelId,
+                        activeModel = activeModel,
+                        effortLevel = effortLevel,
+                        isStreaming = isStreaming,
+                        pendingAttachments = pendingAttachments,
+                        onOpenMenu = { desktopSidebarExpanded = !desktopSidebarExpanded },
+                        onNewChat = onNewChat,
+                        onSelectProvider = onSelectProvider,
+                        onSelectModel = onSelectModel,
+                        onSelectEffort = onSelectEffort,
+                        onAttachDocument = onAttachDocument,
+                        onRemoveAttachment = onRemoveAttachment,
+                        onSendMessage = onSendMessage,
+                        onStopGeneration = onStopGeneration,
+                        onRetryLast = onRetryLast,
+                        onNavigateProviders = onNavigateProviders,
+                        onNavigateModels = onNavigateModels
+                    )
+                }
             }
         } else {
-            ModalNavigationDrawer(
-                drawerState = drawerState,
-                drawerContent = {
-                    ModalDrawerSheet(
-                        drawerContainerColor = MaterialTheme.colorScheme.surface,
-                        modifier = Modifier.width(300.dp)
-                    ) { sidebar() }
-                }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 6.dp, vertical = 4.dp)
             ) {
-                mainContent()
+                ChatWorkspaceFrame(
+                    strings = strings,
+                    isWideScreen = false,
+                    conversationTitle = activeConversation?.title,
+                    messages = messages,
+                    providers = providers,
+                    models = models,
+                    selectedProviderId = selectedProviderId,
+                    selectedModelId = selectedModelId,
+                    activeModel = activeModel,
+                    effortLevel = effortLevel,
+                    isStreaming = isStreaming,
+                    pendingAttachments = pendingAttachments,
+                    onOpenMenu = { mobileDrawerOpen = true },
+                    onNewChat = onNewChat,
+                    onSelectProvider = onSelectProvider,
+                    onSelectModel = onSelectModel,
+                    onSelectEffort = onSelectEffort,
+                    onAttachDocument = onAttachDocument,
+                    onRemoveAttachment = onRemoveAttachment,
+                    onSendMessage = onSendMessage,
+                    onStopGeneration = onStopGeneration,
+                    onRetryLast = onRetryLast,
+                    onNavigateProviders = onNavigateProviders,
+                    onNavigateModels = onNavigateModels
+                )
+            }
+
+            // Custom animated slide-over sidebar drawer (replaces stock Android ModalNavigationDrawer)
+            AnimatedVisibility(
+                visible = mobileDrawerOpen,
+                enter = fadeIn(tween(180)),
+                exit = fadeOut(tween(180))
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.56f))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { mobileDrawerOpen = false }
+                        )
+                )
+            }
+
+            AnimatedVisibility(
+                visible = mobileDrawerOpen,
+                enter = slideInHorizontally(
+                    initialOffsetX = { -it },
+                    animationSpec = tween(220, easing = FastOutSlowInEasing)
+                ),
+                exit = slideOutHorizontally(
+                    targetOffsetX = { -it },
+                    animationSpec = tween(190, easing = FastOutSlowInEasing)
+                )
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(288.dp)
+                        .fillMaxHeight()
+                        .border(1.dp, MaterialTheme.harnexColors.hairline)
+                ) {
+                    SidebarContent(
+                        strings = strings,
+                        conversations = conversations,
+                        activeConversationId = activeConversationId,
+                        searchQuery = searchQuery,
+                        userDisplayName = userDisplayName,
+                        workspaceMode = workspaceMode,
+                        onSearchChange = onSearchChange,
+                        onNewChat = {
+                            onNewChat()
+                            mobileDrawerOpen = false
+                        },
+                        onSelectConversation = { id ->
+                            onSelectConversation(id)
+                            mobileDrawerOpen = false
+                        },
+                        onRenameConversation = onRenameConversation,
+                        onTogglePin = onTogglePin,
+                        onDeleteConversation = onDeleteConversation,
+                        onNavigateProviders = {
+                            mobileDrawerOpen = false
+                            onNavigateProviders()
+                        },
+                        onNavigateModels = {
+                            mobileDrawerOpen = false
+                            onNavigateModels()
+                        },
+                        onNavigateSettings = {
+                            mobileDrawerOpen = false
+                            onNavigateSettings()
+                        },
+                        onNavigateAccount = {
+                            mobileDrawerOpen = false
+                            onNavigateAccount()
+                        },
+                        onToggleCollapse = { mobileDrawerOpen = false },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             }
         }
-    }
-
-    if (showModelPicker) {
-        ModelPickerSheet(
-            strings = strings,
-            models = models,
-            providers = providers,
-            selectedProviderId = selectedProviderId,
-            selectedModelId = selectedModelId,
-            onSelect = onSelectModel,
-            onManageProviders = onNavigateProviders,
-            onDismiss = { showModelPicker = false }
-        )
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ChatMainPane(
+private fun ChatWorkspaceFrame(
     strings: AppStrings,
     isWideScreen: Boolean,
+    conversationTitle: String?,
     messages: List<ChatMessage>,
     providers: List<ProviderConfig>,
+    models: List<AiModel>,
+    selectedProviderId: String?,
+    selectedModelId: String?,
     activeModel: AiModel?,
+    effortLevel: EffortLevel,
     isStreaming: Boolean,
     pendingAttachments: List<MessageAttachment>,
-    onOpenDrawer: () -> Unit,
+    onOpenMenu: () -> Unit,
     onNewChat: () -> Unit,
-    onOpenModelPicker: () -> Unit,
+    onSelectProvider: (String) -> Unit,
+    onSelectModel: (String, String) -> Unit,
+    onSelectEffort: (EffortLevel) -> Unit,
     onAttachDocument: (Uri) -> Unit,
     onRemoveAttachment: (Int) -> Unit,
     onSendMessage: (String) -> Unit,
     onStopGeneration: () -> Unit,
     onRetryLast: () -> Unit,
-    onNavigateProviders: () -> Unit
+    onNavigateProviders: () -> Unit,
+    onNavigateModels: () -> Unit
 ) {
     var inputText by rememberSaveable { mutableStateOf("") }
     val listState = rememberLazyListState()
-    val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     var copiedMessageId by remember { mutableStateOf<String?>(null) }
 
@@ -283,83 +390,128 @@ private fun ChatMainPane(
         }
     }
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        contentWindowInsets = WindowInsets.statusBars,
-        topBar = {
-            CenterAlignedTopAppBar(
-                colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background
-                ),
-                navigationIcon = {
-                    if (!isWideScreen) {
-                        IconButton(
-                            onClick = onOpenDrawer,
-                            modifier = Modifier.testTag("chat_menu_button")
-                        ) {
-                            Icon(Icons.Outlined.Menu, contentDescription = "Open sidebar")
-                        }
-                    }
-                },
-                title = {
-                    Surface(
-                        onClick = onOpenModelPicker,
-                        shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        modifier = Modifier
-                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(20.dp))
-                            .testTag("chat_model_selector")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text(
-                                    text = activeModel?.displayName ?: strings.noModelSelected,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                if (activeModel != null) {
-                                    Text(
-                                        text = activeModel.providerName,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1
-                                    )
-                                }
-                            }
-                            Spacer(Modifier.width(6.dp))
-                            Icon(
-                                Icons.Outlined.ExpandMore,
-                                contentDescription = strings.selectModel,
-                                modifier = Modifier.size(16.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                },
-                actions = {
-                    IconButton(
-                        onClick = onNewChat,
-                        modifier = Modifier.testTag("chat_new_button")
-                    ) {
-                        Icon(Icons.Outlined.Add, contentDescription = strings.newChat)
-                    }
-                }
-            )
-        }
-    ) { innerPadding ->
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.harnexColors.mainFrame,
+        tonalElevation = 0.dp,
+        modifier = Modifier
+            .fillMaxSize()
+            .border(1.dp, MaterialTheme.harnexColors.hairline, RoundedCornerShape(18.dp))
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
-                .navigationBarsPadding()
                 .imePadding()
         ) {
-            // Messages or Empty state
+            // Minimal Top Bar inside framed container (50.dp + hairline divider)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    if (!isWideScreen) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(onClick = onOpenMenu)
+                                .testTag("chat_menu_button"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Menu,
+                                contentDescription = "Open sidebar",
+                                modifier = Modifier.size(19.dp),
+                                tint = MaterialTheme.harnexColors.textPrimary
+                            )
+                        }
+                    }
+                    Text(
+                        text = conversationTitle ?: strings.appName,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.harnexColors.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                // Minimal monochrome top-right action links echoing reference screenshots
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onNavigateProviders)
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                            .testTag("topbar_providers_link"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            text = strings.providers,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.harnexColors.textMuted
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.CallMade,
+                            contentDescription = null,
+                            modifier = Modifier.size(12.dp),
+                            tint = MaterialTheme.harnexColors.textMuted
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onNavigateModels)
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                            .testTag("topbar_models_link"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            text = strings.models,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.harnexColors.textMuted
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.CallMade,
+                            contentDescription = null,
+                            modifier = Modifier.size(12.dp),
+                            tint = MaterialTheme.harnexColors.textMuted
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .clickable(onClick = onNewChat)
+                            .testTag("chat_new_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Add,
+                            contentDescription = strings.newChat,
+                            modifier = Modifier.size(18.dp),
+                            tint = MaterialTheme.harnexColors.textPrimary
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.harnexColors.hairline)
+
+            // Message Feed or Reference Halftone Empty Workspace
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -367,20 +519,20 @@ private fun ChatMainPane(
                 contentAlignment = Alignment.Center
             ) {
                 if (messages.isEmpty()) {
-                    EmptyChatState(
+                    EmptyChatWorkspace(
                         strings = strings,
-                        hasProviders = providers.isNotEmpty() && activeModel != null,
+                        hasProviders = providers.any { it.isEnabled } && activeModel != null,
                         onConfigureProviders = onNavigateProviders,
-                        onOpenModelPicker = onOpenModelPicker
+                        onPrefillPrompt = { prompt -> inputText = prompt }
                     )
                 } else {
                     LazyColumn(
                         state = listState,
                         modifier = Modifier
                             .fillMaxSize()
-                            .widthIn(max = 780.dp),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                            .widthIn(max = 760.dp),
+                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 18.dp),
+                        verticalArrangement = Arrangement.spacedBy(18.dp)
                     ) {
                         items(messages, key = { it.id }) { msg ->
                             MessageItem(
@@ -398,223 +550,164 @@ private fun ChatMainPane(
                 }
             }
 
-            // Composer area with subtle translucent glass surface ONLY on the main chat composer
+            // Stacked Custom ChatComposer Docked cleanly at bottom
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
                 contentAlignment = Alignment.Center
             ) {
-                val composerGlass = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)
-                Surface(
-                    shape = RoundedCornerShape(22.dp),
-                    color = composerGlass,
-                    tonalElevation = 1.dp,
-                    modifier = Modifier
-                        .widthIn(max = 780.dp)
-                        .fillMaxWidth()
-                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(22.dp))
-                ) {
-                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                        AnimatedVisibility(visible = pendingAttachments.isNotEmpty()) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState())
-                                    .padding(bottom = 8.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                pendingAttachments.forEachIndexed { idx, att ->
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = MaterialTheme.colorScheme.surfaceVariant,
-                                        modifier = Modifier.border(
-                                            1.dp,
-                                            MaterialTheme.colorScheme.outlineVariant,
-                                            RoundedCornerShape(10.dp)
-                                        )
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text(
-                                                text = att.name,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.widthIn(max = 140.dp)
-                                            )
-                                            Spacer(Modifier.width(4.dp))
-                                            Icon(
-                                                Icons.Outlined.Close,
-                                                contentDescription = "Remove attachment",
-                                                modifier = Modifier
-                                                    .size(16.dp)
-                                                    .clickable { onRemoveAttachment(idx) }
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.Bottom
-                        ) {
-                            IconButton(
-                                onClick = {
-                                    filePicker.launch(
-                                        arrayOf(
-                                            "text/*",
-                                            "application/json",
-                                            "application/xml",
-                                            "application/javascript",
-                                            "application/octet-stream"
-                                        )
-                                    )
-                                },
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .testTag("chat_attach_button")
-                            ) {
-                                Icon(
-                                    Icons.Outlined.AttachFile,
-                                    contentDescription = strings.attachFile,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-
-                            TextField(
-                                value = inputText,
-                                onValueChange = { inputText = it },
-                                placeholder = {
-                                    Text(
-                                        strings.messagePlaceholder,
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                },
-                                maxLines = 6,
-                                colors = TextFieldDefaults.colors(
-                                    focusedContainerColor = Color.Transparent,
-                                    unfocusedContainerColor = Color.Transparent,
-                                    focusedIndicatorColor = Color.Transparent,
-                                    unfocusedIndicatorColor = Color.Transparent
-                                ),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("chat_message_input")
+                ChatComposer(
+                    strings = strings,
+                    inputText = inputText,
+                    onInputChange = { inputText = it },
+                    isStreaming = isStreaming,
+                    pendingAttachments = pendingAttachments,
+                    providers = providers,
+                    models = models,
+                    selectedProviderId = selectedProviderId,
+                    selectedModelId = selectedModelId,
+                    activeModel = activeModel,
+                    effortLevel = effortLevel,
+                    onAttachClick = {
+                        filePicker.launch(
+                            arrayOf(
+                                "text/*",
+                                "application/json",
+                                "application/xml",
+                                "application/javascript",
+                                "application/octet-stream"
                             )
-
-                            Spacer(Modifier.width(6.dp))
-
-                            if (isStreaming) {
-                                Surface(
-                                    onClick = onStopGeneration,
-                                    shape = CircleShape,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                                    modifier = Modifier
-                                        .size(42.dp)
-                                        .testTag("chat_stop_button")
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            Icons.Outlined.Stop,
-                                            contentDescription = strings.stop,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
-                                }
-                            } else {
-                                val canSend = inputText.isNotBlank() || pendingAttachments.isNotEmpty()
-                                Surface(
-                                    onClick = {
-                                        if (canSend) {
-                                            val text = inputText
-                                            inputText = ""
-                                            onSendMessage(text)
-                                        }
-                                    },
-                                    enabled = canSend,
-                                    shape = CircleShape,
-                                    color = if (canSend) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                                    contentColor = if (canSend) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier
-                                        .size(42.dp)
-                                        .testTag("chat_send_button")
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            Icons.AutoMirrored.Outlined.Send,
-                                            contentDescription = strings.send,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                }
-                            }
+                        )
+                    },
+                    onRemoveAttachment = onRemoveAttachment,
+                    onNewChat = onNewChat,
+                    onSelectProvider = onSelectProvider,
+                    onSelectModel = onSelectModel,
+                    onSelectEffort = onSelectEffort,
+                    onManageProviders = onNavigateProviders,
+                    onSend = {
+                        val toSend = inputText
+                        if (toSend.isNotBlank() || pendingAttachments.isNotEmpty()) {
+                            inputText = ""
+                            onSendMessage(toSend)
                         }
-                    }
-                }
+                    },
+                    onStop = onStopGeneration
+                )
             }
         }
     }
 }
 
 @Composable
-private fun EmptyChatState(
+private fun EmptyChatWorkspace(
     strings: AppStrings,
     hasProviders: Boolean,
     onConfigureProviders: () -> Unit,
-    onOpenModelPicker: () -> Unit
+    onPrefillPrompt: (String) -> Unit
 ) {
     Column(
         modifier = Modifier
-            .widthIn(max = 420.dp)
-            .padding(24.dp),
+            .widthIn(max = 640.dp)
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surface,
+        Box(
             modifier = Modifier
-                .size(56.dp)
-                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(16.dp))
+                .fillMaxWidth()
+                .height(176.dp),
+            contentAlignment = Alignment.BottomCenter
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                Text("OH", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            HalftoneHeaderCanvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(160.dp)
+                    .align(Alignment.TopCenter)
+            )
+
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.padding(bottom = 8.dp)
+            ) {
+                OpenHarnexBrandLogo(size = 38.dp, withContainer = true)
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    text = strings.emptyChatTitle,
+                    style = MaterialTheme.typography.headlineLarge,
+                    color = MaterialTheme.harnexColors.textPrimary,
+                    textAlign = TextAlign.Center
+                )
             }
         }
-        Spacer(Modifier.height(16.dp))
-        Text(
-            text = strings.emptyChatTitle,
-            style = MaterialTheme.typography.headlineSmall
-        )
+
         Spacer(Modifier.height(6.dp))
         Text(
             text = if (hasProviders) strings.emptyChatSubtitle else strings.addProviderPrompt,
             style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            color = MaterialTheme.harnexColors.textMuted,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.widthIn(max = 440.dp)
         )
-        Spacer(Modifier.height(18.dp))
+
+        Spacer(Modifier.height(22.dp))
+
         if (!hasProviders) {
-            OutlinedButton(
+            OpenHarnexActionPill(
+                label = strings.setupProvidersCta,
                 onClick = onConfigureProviders,
-                shape = RoundedCornerShape(12.dp),
+                filled = true,
+                icon = {
+                    Icon(
+                        Icons.Outlined.Hub,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                },
                 modifier = Modifier.testTag("empty_setup_providers_button")
-            ) {
-                Icon(Icons.Outlined.Hub, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(strings.setupProvidersCta)
-            }
+            )
         } else {
-            OutlinedButton(
-                onClick = onOpenModelPicker,
-                shape = RoundedCornerShape(12.dp)
+            val quickStarters = listOf(
+                "Writing & Editing" to "Help me draft a concise, structured technical specification for ",
+                "Code Architecture" to "Review this architecture and suggest cleaner abstractions for ",
+                "Data & Reasoning" to "Analyze the trade-offs between these approaches step by step: "
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)
             ) {
-                Text(strings.selectModel)
+                quickStarters.forEach { (title, template) ->
+                    Surface(
+                        onClick = { onPrefillPrompt(template) },
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.harnexColors.cardSurface,
+                        modifier = Modifier
+                            .width(172.dp)
+                            .border(1.dp, MaterialTheme.harnexColors.hairline, RoundedCornerShape(14.dp))
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Text(
+                                text = title,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.harnexColors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = template,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.harnexColors.textMuted,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -644,10 +737,10 @@ private fun MessageItem(
         if (isUser) {
             Surface(
                 shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                color = MaterialTheme.harnexColors.composerCard,
                 modifier = Modifier
                     .widthIn(max = 560.dp)
-                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(18.dp))
+                    .border(1.dp, MaterialTheme.harnexColors.borderStrong, RoundedCornerShape(18.dp))
             ) {
                 Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                     if (message.attachments.isNotEmpty()) {
@@ -658,11 +751,12 @@ private fun MessageItem(
                             message.attachments.forEach { att ->
                                 Surface(
                                     shape = RoundedCornerShape(8.dp),
-                                    color = MaterialTheme.colorScheme.surfaceVariant
+                                    color = MaterialTheme.harnexColors.recessedTrack
                                 ) {
                                     Text(
                                         text = att.name,
                                         style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.harnexColors.textMuted,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                     )
                                 }
@@ -673,13 +767,12 @@ private fun MessageItem(
                         Text(
                             text = message.content,
                             style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurface
+                            color = MaterialTheme.harnexColors.textPrimary
                         )
                     }
                 }
             }
         } else {
-            // Assistant response: clean, editorial typography like Claude/ChatGPT
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -689,28 +782,19 @@ private fun MessageItem(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.size(22.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text("OH", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                        }
-                    }
+                    OpenHarnexBrandLogo(size = 20.dp, withContainer = true)
                     Text(
                         text = message.modelId ?: strings.appName,
                         style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.harnexColors.textMuted
                     )
                     if (message.status == MessageStatus.STREAMING) {
                         Box(
                             modifier = Modifier
-                                .size(8.dp)
+                                .size(7.dp)
                                 .alpha(pulseAlpha)
                                 .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primary)
+                                .background(MaterialTheme.harnexColors.textPrimary)
                         )
                     }
                 }
@@ -723,36 +807,36 @@ private fun MessageItem(
                     Text(
                         text = strings.generating,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.harnexColors.textMuted
                     )
                 }
 
                 if (message.status == MessageStatus.ERROR && !message.errorMessage.isNullOrBlank()) {
                     Spacer(Modifier.height(8.dp))
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.harnexColors.statusErrorBg)
+                            .border(1.dp, MaterialTheme.harnexColors.hairline, RoundedCornerShape(12.dp))
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = message.errorMessage,
-                                style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            OutlinedButton(onClick = onRetry, shape = RoundedCornerShape(8.dp)) {
-                                Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text(strings.retry, style = MaterialTheme.typography.labelSmall)
+                        Text(
+                            text = message.errorMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.harnexColors.statusErrorFg,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        OpenHarnexActionPill(
+                            label = strings.retry,
+                            onClick = onRetry,
+                            icon = {
+                                Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(14.dp))
                             }
-                        }
+                        )
                     }
                 }
 
@@ -777,14 +861,14 @@ private fun MessageItem(
                                 Icon(
                                     Icons.Outlined.ContentCopy,
                                     contentDescription = strings.copy,
-                                    modifier = Modifier.size(14.dp),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    modifier = Modifier.size(13.dp),
+                                    tint = MaterialTheme.harnexColors.textMuted
                                 )
                                 Spacer(Modifier.width(4.dp))
                                 Text(
                                     text = if (isCopied) strings.copied else strings.copy,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = MaterialTheme.harnexColors.textMuted
                                 )
                             }
                         }
@@ -792,7 +876,7 @@ private fun MessageItem(
                             Text(
                                 text = strings.stoppedLabel,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.harnexColors.textMuted
                             )
                         }
                         val meta = buildList {
@@ -803,7 +887,7 @@ private fun MessageItem(
                             Text(
                                 text = meta,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.harnexColors.textMuted
                             )
                         }
                     }
@@ -815,7 +899,6 @@ private fun MessageItem(
 
 @Composable
 private fun FormattedAssistantContent(content: String) {
-    // Splits markdown fenced code blocks cleanly so code uses JetBrains Mono in a monochrome card
     val segments = remember(content) {
         val parts = mutableListOf<Pair<Boolean, String>>()
         val regex = Regex("```[a-zA-Z0-9_-]*\\n?([\\s\\S]*?)```")
@@ -838,16 +921,17 @@ private fun FormattedAssistantContent(content: String) {
             segments.forEach { (isCode, text) ->
                 if (isCode) {
                     Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.surface,
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.harnexColors.recessedTrack,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp))
+                            .border(1.dp, MaterialTheme.harnexColors.hairline, RoundedCornerShape(12.dp))
                     ) {
                         Text(
                             text = text,
                             fontFamily = JetBrainsMonoFontFamily,
                             style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.harnexColors.textPrimary,
                             modifier = Modifier
                                 .horizontalScroll(rememberScrollState())
                                 .padding(12.dp)
@@ -857,7 +941,7 @@ private fun FormattedAssistantContent(content: String) {
                     Text(
                         text = text.trim(),
                         style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onBackground
+                        color = MaterialTheme.harnexColors.textPrimary
                     )
                 }
             }

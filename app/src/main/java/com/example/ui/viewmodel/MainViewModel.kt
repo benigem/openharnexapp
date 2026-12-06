@@ -13,6 +13,7 @@ import com.example.domain.model.AppLanguage
 import com.example.domain.model.ChatMessage
 import com.example.domain.model.ConnectionTestResult
 import com.example.domain.model.Conversation
+import com.example.domain.model.EffortLevel
 import com.example.domain.model.MessageAttachment
 import com.example.domain.model.MessageRole
 import com.example.domain.model.ProviderConfig
@@ -170,6 +171,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectModel(providerId: String, modelId: String) {
         _uiState.value = _uiState.value.copy(selectedProviderId = providerId, selectedModelId = modelId)
+    }
+
+    fun selectProvider(providerId: String) {
+        val candidate = repository.models.value.firstOrNull {
+            it.providerId == providerId && it.isEnabled && it.isDefault
+        } ?: repository.models.value.firstOrNull { it.providerId == providerId && it.isEnabled }
+        if (candidate != null) {
+            _uiState.value = _uiState.value.copy(selectedProviderId = providerId, selectedModelId = candidate.modelId)
+        } else {
+            _uiState.value = _uiState.value.copy(selectedProviderId = providerId, selectedModelId = null)
+        }
     }
 
     fun onSearchConversations(query: String) {
@@ -382,9 +394,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     initialModel = initialModel,
                     isEnabled = isEnabled
                 )
-            }.onSuccess {
+            }.onSuccess { saved ->
+                val savedModel = repository.models.value.firstOrNull {
+                    it.providerId == saved.id && it.isEnabled
+                }
+                if (savedModel != null && (existingId == null || _uiState.value.selectedModelId == null)) {
+                    _uiState.value = _uiState.value.copy(
+                        selectedProviderId = saved.id,
+                        selectedModelId = savedModel.modelId
+                    )
+                }
                 showBanner("Provider saved")
                 onDone()
+                // Verify connection and fetch live models in background so status & full model list stay fresh
+                if (existingId == null && isEnabled) {
+                    viewModelScope.launch {
+                        _uiState.value = _uiState.value.copy(busyProviderIds = _uiState.value.busyProviderIds + saved.id)
+                        runCatching { repository.discoverProviderModels(saved.id) }
+                            .onSuccess { list ->
+                                if (list.isNotEmpty() && _uiState.value.selectedModelId == null) {
+                                    _uiState.value = _uiState.value.copy(
+                                        selectedProviderId = saved.id,
+                                        selectedModelId = list.first().modelId
+                                    )
+                                }
+                            }
+                            .onFailure {
+                                runCatching { repository.testProviderConnection(saved.id) }
+                            }
+                        _uiState.value = _uiState.value.copy(busyProviderIds = _uiState.value.busyProviderIds - saved.id)
+                    }
+                }
             }.onFailure {
                 showBanner(it.message ?: "Could not save provider", isError = true)
             }
@@ -490,6 +530,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setThemeMode(mode: ThemeMode) = updateSettings { it.copy(themeMode = mode) }
     fun setLanguage(language: AppLanguage) = updateSettings { it.copy(language = language) }
+    fun setEffortLevel(effort: EffortLevel) = updateSettings { it.copy(temperature = effort.temperature) }
 
     fun updateDisplayName(displayName: String) {
         viewModelScope.launch {

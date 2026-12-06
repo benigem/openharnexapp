@@ -33,6 +33,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.example.domain.model.AppLanguage
+import com.example.domain.model.EffortLevel
 import com.example.domain.model.ThemeMode
 import com.example.ui.i18n.stringsFor
 import com.example.ui.screens.AccountScreen
@@ -121,6 +122,8 @@ fun OpenHarnexApp(vm: MainViewModel = viewModel()) {
                             ChatScreen(
                                 strings = strings,
                                 userDisplayName = user?.displayName.orEmpty(),
+                                workspaceMode = settings.workspaceMode,
+                                effortLevel = EffortLevel.fromTemperature(settings.temperature),
                                 conversations = uiState.filteredConversations,
                                 activeConversationId = uiState.activeConversationId,
                                 searchQuery = uiState.conversationSearch,
@@ -137,7 +140,9 @@ fun OpenHarnexApp(vm: MainViewModel = viewModel()) {
                                 onRenameConversation = vm::renameConversation,
                                 onTogglePin = vm::togglePinConversation,
                                 onDeleteConversation = vm::deleteConversation,
+                                onSelectProvider = vm::selectProvider,
                                 onSelectModel = vm::selectModel,
+                                onSelectEffort = vm::setEffortLevel,
                                 onAttachDocument = { uri -> vm.attachDocument(context, uri) },
                                 onRemoveAttachment = vm::removeAttachment,
                                 onSendMessage = vm::sendMessage,
@@ -179,8 +184,10 @@ fun OpenHarnexApp(vm: MainViewModel = viewModel()) {
                                 strings = strings,
                                 settings = settings,
                                 onBack = { navController.popBackStack() },
+                                onNavigateAccount = { navController.navigate(Routes.ACCOUNT) },
                                 onThemeChange = vm::setThemeMode,
                                 onLanguageChange = vm::setLanguage,
+                                onEffortChange = vm::setEffortLevel,
                                 onUpdateSettings = vm::updateSettings,
                                 onClearLocalHistory = vm::clearLocalHistory
                             )

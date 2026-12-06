@@ -60,8 +60,35 @@ export interface ProviderAdapter {
   ): Promise<UsageStats>;
 }
 
-function normalizeBaseUrl(baseUrl: string): string {
+export function normalizeBaseUrl(baseUrl: string): string {
   return baseUrl.trim().replace(/\/+$/, '');
+}
+
+export function buildOpenAiEndpoint(baseUrl: string, suffix: string): string {
+  const clean = normalizeBaseUrl(baseUrl)
+    .replace(/\/chat\/completions$/i, '')
+    .replace(/\/completions$/i, '')
+    .replace(/\/models$/i, '')
+    .replace(/\/+$/, '');
+  if (/\/v\d+(?:beta)?(?:\/openai)?$/i.test(clean) || /\/openai$/i.test(clean)) {
+    return `${clean}${suffix}`;
+  }
+  return `${clean}/v1${suffix}`;
+}
+
+export function buildAnthropicEndpoint(baseUrl: string, suffix: string): string {
+  const clean = normalizeBaseUrl(baseUrl)
+    .replace(/\/messages$/i, '')
+    .replace(/\/models$/i, '')
+    .replace(/\/+$/, '');
+  return /\/v\d+$/i.test(clean) ? `${clean}${suffix}` : `${clean}/v1${suffix}`;
+}
+
+export function buildGeminiEndpoint(baseUrl: string, suffix: string): string {
+  const clean = normalizeBaseUrl(baseUrl)
+    .replace(/\/models$/i, '')
+    .replace(/\/+$/, '');
+  return /\/v\d+(?:beta)?$/i.test(clean) ? `${clean}${suffix}` : `${clean}/v1beta${suffix}`;
 }
 
 function formatMessageWithAttachments(msg: ChatTurnMessage): string {
@@ -146,11 +173,7 @@ function inferCapabilities(modelId: string): { vision: boolean; tools: boolean }
 
 class OpenAiCompatibleAdapter implements ProviderAdapter {
   private buildUrl(baseUrl: string, suffix: string): string {
-    const clean = normalizeBaseUrl(baseUrl);
-    if (clean.endsWith('/v1') || clean.endsWith('/v1beta/openai') || clean.endsWith('/openai/v1')) {
-      return `${clean}${suffix}`;
-    }
-    return `${clean}/v1${suffix}`;
+    return buildOpenAiEndpoint(baseUrl, suffix);
   }
 
   private buildHeaders(ctx: ProviderRequestContext): Record<string, string> {
@@ -168,7 +191,7 @@ class OpenAiCompatibleAdapter implements ProviderAdapter {
       return {
         ok: true,
         latencyMs: Date.now() - start,
-        message: `Connected successfully (${models.length} models available)`,
+        message: `Connected (${models.length} models available)`,
         discoveredCount: models.length,
         httpStatus: 200,
       };
@@ -195,8 +218,13 @@ class OpenAiCompatibleAdapter implements ProviderAdapter {
     }
     const payload = (await res.json()) as {
       data?: Array<{ id?: string; name?: string; context_length?: number }>;
+      models?: Array<{ id?: string; name?: string; context_length?: number }>;
     };
-    const list = Array.isArray(payload.data) ? payload.data : [];
+    const list = Array.isArray(payload.data)
+      ? payload.data
+      : Array.isArray(payload.models)
+        ? payload.models
+        : [];
     return list
       .filter((m) => typeof m.id === 'string' && m.id.trim().length > 0)
       .map((m) => {
@@ -222,32 +250,46 @@ class OpenAiCompatibleAdapter implements ProviderAdapter {
   ): Promise<UsageStats> {
     const url = this.buildUrl(ctx.baseUrl, '/chat/completions');
     const isReasoningModel = /^(o1|o3|o4|deepseek-reasoner)/i.test(req.modelId);
-    const body: Record<string, unknown> = {
-      ...ctx.defaultParams,
-      model: req.modelId,
-      messages: req.messages.map((m) => ({
-        role: m.role,
-        content: formatMessageWithAttachments(m),
-      })),
-      stream: req.stream,
+    const buildPayload = (includeStreamOptions: boolean): Record<string, unknown> => {
+      const body: Record<string, unknown> = {
+        ...ctx.defaultParams,
+        model: req.modelId,
+        messages: req.messages.map((m) => ({
+          role: m.role,
+          content: formatMessageWithAttachments(m),
+        })),
+        stream: req.stream,
+      };
+      if (!isReasoningModel && typeof req.temperature === 'number') {
+        body.temperature = req.temperature;
+      }
+      if (typeof req.maxTokens === 'number' && req.maxTokens > 0) {
+        body.max_tokens = req.maxTokens;
+      }
+      if (includeStreamOptions) {
+        body.stream_options = { include_usage: true };
+      }
+      return body;
     };
 
-    if (!isReasoningModel && typeof req.temperature === 'number') {
-      body.temperature = req.temperature;
-    }
-    if (typeof req.maxTokens === 'number' && req.maxTokens > 0) {
-      body.max_tokens = req.maxTokens;
-    }
-    if (req.stream && !ctx.baseUrl.includes('mistral.ai')) {
-      body.stream_options = { include_usage: true };
-    }
-
-    const res = await fetch(url, {
+    const canSendStreamOptions = req.stream && !ctx.baseUrl.toLowerCase().includes('mistral.ai');
+    let res = await fetch(url, {
       method: 'POST',
       headers: this.buildHeaders(ctx),
-      body: JSON.stringify(body),
+      body: JSON.stringify(buildPayload(canSendStreamOptions)),
       signal,
     });
+
+    // Some OpenAI-compatible relays/proxies return HTTP 400/422 if stream_options is sent; retry once without it.
+    if (!res.ok && canSendStreamOptions && (res.status === 400 || res.status === 422)) {
+      await res.text().catch(() => '');
+      res = await fetch(url, {
+        method: 'POST',
+        headers: this.buildHeaders(ctx),
+        body: JSON.stringify(buildPayload(false)),
+        signal,
+      });
+    }
 
     if (!res.ok) {
       throw new Error(await parseErrorMessage(res, ctx.apiKey));
@@ -284,15 +326,16 @@ class OpenAiCompatibleAdapter implements ProviderAdapter {
       try {
         const parsed = JSON.parse(dataStr) as {
           error?: { message?: string };
-          choices?: Array<{ delta?: { content?: string; reasoning_content?: string } }>;
+          choices?: Array<{ delta?: { content?: string | null; text?: string | null } }>;
           usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
         };
         if (parsed.error?.message) {
           throw new Error(redactSecrets(parsed.error.message, [ctx.apiKey]));
         }
         const delta = parsed.choices?.[0]?.delta;
-        if (delta?.content) {
-          onChunk({ type: 'delta', text: delta.content });
+        const chunkText = delta?.content ?? delta?.text ?? '';
+        if (chunkText) {
+          onChunk({ type: 'delta', text: chunkText });
         }
         if (parsed.usage) {
           usage.promptTokens = parsed.usage.prompt_tokens ?? usage.promptTokens;
@@ -311,8 +354,7 @@ class OpenAiCompatibleAdapter implements ProviderAdapter {
 
 class AnthropicAdapter implements ProviderAdapter {
   private buildUrl(baseUrl: string, suffix: string): string {
-    const clean = normalizeBaseUrl(baseUrl);
-    return clean.endsWith('/v1') ? `${clean}${suffix}` : `${clean}/v1${suffix}`;
+    return buildAnthropicEndpoint(baseUrl, suffix);
   }
 
   private buildHeaders(ctx: ProviderRequestContext): Record<string, string> {
@@ -475,9 +517,7 @@ class AnthropicAdapter implements ProviderAdapter {
 
 class GeminiAdapter implements ProviderAdapter {
   private buildUrl(baseUrl: string, path: string): string {
-    const clean = normalizeBaseUrl(baseUrl);
-    if (clean.endsWith('/v1beta')) return `${clean}${path}`;
-    return `${clean}/v1beta${path}`;
+    return buildGeminiEndpoint(baseUrl, path);
   }
 
   private buildHeaders(ctx: ProviderRequestContext): Record<string, string> {

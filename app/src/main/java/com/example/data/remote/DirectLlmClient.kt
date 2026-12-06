@@ -41,9 +41,10 @@ class DirectLlmClient(
     baseClient: OkHttpClient = OkHttpClient()
 ) {
     private val httpClient: OkHttpClient = baseClient.newBuilder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(120, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(90, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .build()
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
@@ -97,31 +98,56 @@ class DirectLlmClient(
         temperature: Float,
         stream: Boolean
     ): Flow<LlmStreamEvent> = callbackFlow {
-        val call: Call = when (provider.providerType) {
-            ProviderType.OPENAI_COMPATIBLE -> buildOpenAiChatCall(provider, modelId, history, systemPrompt, temperature, stream)
-            ProviderType.ANTHROPIC -> buildAnthropicChatCall(provider, modelId, history, systemPrompt, temperature, stream)
-            ProviderType.GEMINI -> buildGeminiChatCall(provider, modelId, history, systemPrompt, temperature, stream)
-        }
+        val canIncludeStreamOptions = stream &&
+            provider.providerType == ProviderType.OPENAI_COMPATIBLE &&
+            !provider.baseUrl.contains("mistral.ai", ignoreCase = true)
+
+        var activeCall: Call = buildCall(
+            provider = provider,
+            modelId = modelId,
+            history = history,
+            systemPrompt = systemPrompt,
+            temperature = temperature,
+            stream = stream,
+            includeStreamOptions = canIncludeStreamOptions
+        )
 
         val worker = Thread {
             try {
-                call.execute().use { response ->
-                    if (!response.isSuccessful) {
-                        val errBody = response.body?.string().orEmpty()
-                        trySend(LlmStreamEvent.Failed(extractHttpError(response.code, errBody, provider.apiKey)))
+                var response = activeCall.execute()
+
+                // Retry once without stream_options if a proxy/gateway rejects it with 400 or 422
+                if (!response.isSuccessful && canIncludeStreamOptions && (response.code == 400 || response.code == 422)) {
+                    response.close()
+                    activeCall = buildCall(
+                        provider = provider,
+                        modelId = modelId,
+                        history = history,
+                        systemPrompt = systemPrompt,
+                        temperature = temperature,
+                        stream = stream,
+                        includeStreamOptions = false
+                    )
+                    response = activeCall.execute()
+                }
+
+                response.use { res ->
+                    if (!res.isSuccessful) {
+                        val errBody = res.body?.string().orEmpty()
+                        trySend(LlmStreamEvent.Failed(extractHttpError(res.code, errBody, provider.apiKey)))
                         close()
                         return@use
                     }
 
-                    val contentType = response.header("Content-Type").orEmpty()
-                    val body = response.body
+                    val contentType = res.header("Content-Type").orEmpty()
+                    val body = res.body
                     if (body == null) {
                         trySend(LlmStreamEvent.Failed("Upstream provider returned an empty response body."))
                         close()
                         return@use
                     }
 
-                    if (!stream || contentType.contains("application/json")) {
+                    if (!stream || contentType.contains("application/json", ignoreCase = true)) {
                         val jsonText = body.string()
                         handleNonStreamingJson(provider.providerType, jsonText, provider.apiKey) { event ->
                             trySend(event)
@@ -134,7 +160,7 @@ class DirectLlmClient(
                     val source = body.source()
                     var emittedAny = false
                     while (!source.exhausted()) {
-                        if (call.isCanceled()) break
+                        if (activeCall.isCanceled()) break
                         val line = source.readUtf8Line() ?: break
                         val trimmed = line.trim()
                         if (!trimmed.startsWith("data:")) continue
@@ -144,20 +170,20 @@ class DirectLlmClient(
                             continue
                         }
                         val hadDelta = parseSseJsonChunk(provider.providerType, data, provider.apiKey) { event ->
-                            if (event is LlmStreamEvent.Delta) emittedAny = true
+                            if (event is LlmStreamEvent.Delta && event.text.isNotEmpty()) emittedAny = true
                             trySend(event)
                         }
                         if (hadDelta) emittedAny = true
                     }
-                    if (!emittedAny && !call.isCanceled()) {
+                    if (!emittedAny && !activeCall.isCanceled()) {
                         trySend(LlmStreamEvent.Failed("Provider returned an empty response stream."))
-                    } else if (!call.isCanceled()) {
+                    } else if (!activeCall.isCanceled()) {
                         trySend(LlmStreamEvent.Completed)
                     }
                     close()
                 }
             } catch (t: Throwable) {
-                if (!call.isCanceled()) {
+                if (!activeCall.isCanceled()) {
                     val safeMsg = AndroidCryptoVault.redactSecrets(
                         t.message ?: "Network error while streaming response.",
                         listOf(provider.apiKey)
@@ -171,8 +197,24 @@ class DirectLlmClient(
         worker.start()
 
         awaitClose {
-            call.cancel()
+            activeCall.cancel()
         }
+    }
+
+    private fun buildCall(
+        provider: DirectProviderRequest,
+        modelId: String,
+        history: List<ChatMessage>,
+        systemPrompt: String,
+        temperature: Float,
+        stream: Boolean,
+        includeStreamOptions: Boolean
+    ): Call = when (provider.providerType) {
+        ProviderType.OPENAI_COMPATIBLE -> buildOpenAiChatCall(
+            provider, modelId, history, systemPrompt, temperature, stream, includeStreamOptions
+        )
+        ProviderType.ANTHROPIC -> buildAnthropicChatCall(provider, modelId, history, systemPrompt, temperature, stream)
+        ProviderType.GEMINI -> buildGeminiChatCall(provider, modelId, history, systemPrompt, temperature, stream)
     }
 
     private fun buildOpenAiChatCall(
@@ -181,7 +223,8 @@ class DirectLlmClient(
         history: List<ChatMessage>,
         systemPrompt: String,
         temperature: Float,
-        stream: Boolean
+        stream: Boolean,
+        includeStreamOptions: Boolean
     ): Call {
         val url = buildOpenAiUrl(provider.baseUrl, "/chat/completions")
         val messagesArray = JSONArray()
@@ -205,7 +248,7 @@ class DirectLlmClient(
         if (!isReasoning) {
             bodyJson.put("temperature", temperature.toDouble())
         }
-        if (stream && !provider.baseUrl.contains("mistral.ai", ignoreCase = true)) {
+        if (includeStreamOptions) {
             bodyJson.put("stream_options", JSONObject().put("include_usage", true))
         }
         provider.defaultParams.forEach { (k, v) ->
@@ -309,20 +352,20 @@ class DirectLlmClient(
         val root = JSONObject(rawJson)
         return when (type) {
             ProviderType.OPENAI_COMPATIBLE -> {
-                val arr = root.optJSONArray("data") ?: JSONArray()
+                val arr = root.optJSONArray("data") ?: root.optJSONArray("models") ?: JSONArray()
                 buildList {
                     for (i in 0 until arr.length()) {
                         val obj = arr.optJSONObject(i) ?: continue
-                        val id = obj.optString("id").trim()
+                        val id = obj.optNonNullString("id").trim()
                         if (id.isEmpty()) continue
                         add(
                             DiscoveredModelInfo(
                                 modelId = id,
-                                displayName = obj.optString("name").ifBlank { id },
+                                displayName = obj.optNonNullString("name").ifBlank { id },
                                 supportsStreaming = true,
                                 supportsVision = inferVision(id),
                                 supportsTools = inferTools(id),
-                                contextWindow = if (obj.has("context_length")) obj.optInt("context_length") else null
+                                contextWindow = if (obj.has("context_length") && !obj.isNull("context_length")) obj.optInt("context_length") else null
                             )
                         )
                     }
@@ -333,12 +376,12 @@ class DirectLlmClient(
                 buildList {
                     for (i in 0 until arr.length()) {
                         val obj = arr.optJSONObject(i) ?: continue
-                        val id = obj.optString("id").trim()
+                        val id = obj.optNonNullString("id").trim()
                         if (id.isEmpty()) continue
                         add(
                             DiscoveredModelInfo(
                                 modelId = id,
-                                displayName = obj.optString("display_name").ifBlank { id },
+                                displayName = obj.optNonNullString("display_name").ifBlank { id },
                                 supportsStreaming = true,
                                 supportsVision = inferVision(id),
                                 supportsTools = true,
@@ -362,17 +405,17 @@ class DirectLlmClient(
                             }
                         }
                         if (!supportsGenerate) continue
-                        val id = obj.optString("name").removePrefix("models/").trim()
+                        val id = obj.optNonNullString("name").removePrefix("models/").trim()
                         if (id.isEmpty()) continue
                         add(
                             DiscoveredModelInfo(
                                 modelId = id,
-                                displayName = obj.optString("displayName").ifBlank { id },
+                                displayName = obj.optNonNullString("displayName").ifBlank { id },
                                 supportsStreaming = true,
                                 supportsVision = inferVision(id),
                                 supportsTools = inferTools(id),
-                                contextWindow = if (obj.has("inputTokenLimit")) obj.optInt("inputTokenLimit") else null,
-                                maxOutputTokens = if (obj.has("outputTokenLimit")) obj.optInt("outputTokenLimit") else null
+                                contextWindow = if (obj.has("inputTokenLimit") && !obj.isNull("inputTokenLimit")) obj.optInt("inputTokenLimit") else null,
+                                maxOutputTokens = if (obj.has("outputTokenLimit") && !obj.isNull("outputTokenLimit")) obj.optInt("outputTokenLimit") else null
                             )
                         )
                     }
@@ -390,19 +433,22 @@ class DirectLlmClient(
         val root = JSONObject(rawJson)
         when (type) {
             ProviderType.OPENAI_COMPATIBLE -> {
-                val err = root.optJSONObject("error")?.optString("message")
+                val err = root.optJSONObject("error")?.optNonNullString("message")
                 if (!err.isNullOrBlank()) {
                     emit(LlmStreamEvent.Failed(AndroidCryptoVault.redactSecrets(err, listOf(apiKey))))
                     return
                 }
-                val text = root.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")?.optString("content").orEmpty()
+                val choice0 = root.optJSONArray("choices")?.optJSONObject(0)
+                val text = choice0?.optJSONObject("message")?.optNonNullString("content")
+                    ?.ifEmpty { choice0.optNonNullString("text") }
+                    .orEmpty()
                 if (text.isNotEmpty()) emit(LlmStreamEvent.Delta(text))
                 root.optJSONObject("usage")?.let { u ->
                     emit(
                         LlmStreamEvent.Usage(
-                            promptTokens = u.optInt("prompt_tokens").takeIf { u.has("prompt_tokens") },
-                            completionTokens = u.optInt("completion_tokens").takeIf { u.has("completion_tokens") },
-                            totalTokens = u.optInt("total_tokens").takeIf { u.has("total_tokens") }
+                            promptTokens = u.optInt("prompt_tokens").takeIf { u.has("prompt_tokens") && !u.isNull("prompt_tokens") },
+                            completionTokens = u.optInt("completion_tokens").takeIf { u.has("completion_tokens") && !u.isNull("completion_tokens") },
+                            totalTokens = u.optInt("total_tokens").takeIf { u.has("total_tokens") && !u.isNull("total_tokens") }
                         )
                     )
                 }
@@ -412,7 +458,7 @@ class DirectLlmClient(
                 val text = buildString {
                     for (i in 0 until arr.length()) {
                         val block = arr.optJSONObject(i) ?: continue
-                        if (block.optString("type") == "text") append(block.optString("text"))
+                        if (block.optNonNullString("type") == "text") append(block.optNonNullString("text"))
                     }
                 }
                 if (text.isNotEmpty()) emit(LlmStreamEvent.Delta(text))
@@ -438,13 +484,15 @@ class DirectLlmClient(
         var hadDelta = false
         when (type) {
             ProviderType.OPENAI_COMPATIBLE -> {
-                val errMsg = root.optJSONObject("error")?.optString("message")
+                val errMsg = root.optJSONObject("error")?.optNonNullString("message")
                 if (!errMsg.isNullOrBlank()) {
                     emit(LlmStreamEvent.Failed(AndroidCryptoVault.redactSecrets(errMsg, listOf(apiKey))))
                     return false
                 }
                 val delta = root.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("delta")
-                val text = delta?.optString("content").orEmpty()
+                val text = delta?.optNonNullString("content")
+                    ?.ifEmpty { delta.optNonNullString("text") }
+                    .orEmpty()
                 if (text.isNotEmpty()) {
                     hadDelta = true
                     emit(LlmStreamEvent.Delta(text))
@@ -452,29 +500,30 @@ class DirectLlmClient(
                 root.optJSONObject("usage")?.let { u ->
                     emit(
                         LlmStreamEvent.Usage(
-                            promptTokens = u.optInt("prompt_tokens").takeIf { u.has("prompt_tokens") },
-                            completionTokens = u.optInt("completion_tokens").takeIf { u.has("completion_tokens") },
-                            totalTokens = u.optInt("total_tokens").takeIf { u.has("total_tokens") }
+                            promptTokens = u.optInt("prompt_tokens").takeIf { u.has("prompt_tokens") && !u.isNull("prompt_tokens") },
+                            completionTokens = u.optInt("completion_tokens").takeIf { u.has("completion_tokens") && !u.isNull("completion_tokens") },
+                            totalTokens = u.optInt("total_tokens").takeIf { u.has("total_tokens") && !u.isNull("total_tokens") }
                         )
                     )
                 }
             }
             ProviderType.ANTHROPIC -> {
-                val evType = root.optString("type")
+                val evType = root.optNonNullString("type")
                 if (evType == "error") {
-                    val msg = root.optJSONObject("error")?.optString("message") ?: "Anthropic stream error"
+                    val msg = root.optJSONObject("error")?.optNonNullString("message")?.ifBlank { null }
+                        ?: "Anthropic stream error"
                     emit(LlmStreamEvent.Failed(AndroidCryptoVault.redactSecrets(msg, listOf(apiKey))))
                     return false
                 }
                 if (evType == "message_start") {
                     root.optJSONObject("message")?.optJSONObject("usage")?.let { u ->
-                        if (u.has("input_tokens")) {
+                        if (u.has("input_tokens") && !u.isNull("input_tokens")) {
                             emit(LlmStreamEvent.Usage(u.optInt("input_tokens"), null, null))
                         }
                     }
                 }
                 if (evType == "content_block_delta") {
-                    val text = root.optJSONObject("delta")?.optString("text").orEmpty()
+                    val text = root.optJSONObject("delta")?.optNonNullString("text").orEmpty()
                     if (text.isNotEmpty()) {
                         hadDelta = true
                         emit(LlmStreamEvent.Delta(text))
@@ -482,7 +531,7 @@ class DirectLlmClient(
                 }
                 if (evType == "message_delta") {
                     root.optJSONObject("usage")?.let { u ->
-                        if (u.has("output_tokens")) {
+                        if (u.has("output_tokens") && !u.isNull("output_tokens")) {
                             emit(LlmStreamEvent.Usage(null, u.optInt("output_tokens"), null))
                         }
                     }
@@ -504,7 +553,7 @@ class DirectLlmClient(
         if (parts != null) {
             val sb = StringBuilder()
             for (i in 0 until parts.length()) {
-                sb.append(parts.optJSONObject(i)?.optString("text").orEmpty())
+                sb.append(parts.optJSONObject(i)?.optNonNullString("text").orEmpty())
             }
             val text = sb.toString()
             if (text.isNotEmpty()) {
@@ -515,9 +564,9 @@ class DirectLlmClient(
         root.optJSONObject("usageMetadata")?.let { u ->
             emit(
                 LlmStreamEvent.Usage(
-                    promptTokens = u.optInt("promptTokenCount").takeIf { u.has("promptTokenCount") },
-                    completionTokens = u.optInt("candidatesTokenCount").takeIf { u.has("candidatesTokenCount") },
-                    totalTokens = u.optInt("totalTokenCount").takeIf { u.has("totalTokenCount") }
+                    promptTokens = u.optInt("promptTokenCount").takeIf { u.has("promptTokenCount") && !u.isNull("promptTokenCount") },
+                    completionTokens = u.optInt("candidatesTokenCount").takeIf { u.has("candidatesTokenCount") && !u.isNull("candidatesTokenCount") },
+                    totalTokens = u.optInt("totalTokenCount").takeIf { u.has("totalTokenCount") && !u.isNull("totalTokenCount") }
                 )
             )
         }
@@ -535,31 +584,55 @@ class DirectLlmClient(
     private fun extractHttpError(code: Int, rawBody: String, apiKey: String): String {
         val parsed = runCatching {
             val json = JSONObject(rawBody)
-            json.optJSONObject("error")?.optString("message")
+            json.optJSONObject("error")?.optNonNullString("message")
                 ?.takeIf { it.isNotBlank() }
-                ?: json.optString("message").takeIf { it.isNotBlank() }
+                ?: json.optNonNullString("message").takeIf { it.isNotBlank() }
         }.getOrNull()
         val msg = if (!parsed.isNullOrBlank()) "HTTP $code: $parsed" else "HTTP $code: ${rawBody.take(200).ifBlank { "Request failed" }}"
         return AndroidCryptoVault.redactSecrets(msg, listOf(apiKey))
     }
 
-    private fun buildOpenAiUrl(baseUrl: String, suffix: String): String {
-        val clean = baseUrl.trim().trimEnd('/')
-        return if (clean.endsWith("/v1") || clean.endsWith("/v1beta/openai") || clean.endsWith("/openai/v1")) {
-            "$clean$suffix"
-        } else {
-            "$clean/v1$suffix"
+    private fun JSONObject.optNonNullString(key: String): String =
+        if (!has(key) || isNull(key)) "" else optString(key, "")
+
+    companion object {
+        fun buildOpenAiUrl(baseUrl: String, suffix: String): String {
+            val clean = baseUrl.trim().trimEnd('/')
+                .replace(Regex("/chat/completions$", RegexOption.IGNORE_CASE), "")
+                .replace(Regex("/completions$", RegexOption.IGNORE_CASE), "")
+                .replace(Regex("/models$", RegexOption.IGNORE_CASE), "")
+                .trimEnd('/')
+            return if (Regex("/v\\d+(?:beta)?(?:/openai)?$", RegexOption.IGNORE_CASE).containsMatchIn(clean) ||
+                Regex("/openai$", RegexOption.IGNORE_CASE).containsMatchIn(clean)
+            ) {
+                "$clean$suffix"
+            } else {
+                "$clean/v1$suffix"
+            }
         }
-    }
 
-    private fun buildAnthropicUrl(baseUrl: String, suffix: String): String {
-        val clean = baseUrl.trim().trimEnd('/')
-        return if (clean.endsWith("/v1")) "$clean$suffix" else "$clean/v1$suffix"
-    }
+        fun buildAnthropicUrl(baseUrl: String, suffix: String): String {
+            val clean = baseUrl.trim().trimEnd('/')
+                .replace(Regex("/messages$", RegexOption.IGNORE_CASE), "")
+                .replace(Regex("/models$", RegexOption.IGNORE_CASE), "")
+                .trimEnd('/')
+            return if (Regex("/v\\d+$", RegexOption.IGNORE_CASE).containsMatchIn(clean)) {
+                "$clean$suffix"
+            } else {
+                "$clean/v1$suffix"
+            }
+        }
 
-    private fun buildGeminiUrl(baseUrl: String, suffix: String): String {
-        val clean = baseUrl.trim().trimEnd('/')
-        return if (clean.endsWith("/v1beta")) "$clean$suffix" else "$clean/v1beta$suffix"
+        fun buildGeminiUrl(baseUrl: String, suffix: String): String {
+            val clean = baseUrl.trim().trimEnd('/')
+                .replace(Regex("/models$", RegexOption.IGNORE_CASE), "")
+                .trimEnd('/')
+            return if (Regex("/v\\d+(?:beta)?$", RegexOption.IGNORE_CASE).containsMatchIn(clean)) {
+                "$clean$suffix"
+            } else {
+                "$clean/v1beta$suffix"
+            }
+        }
     }
 
     private fun inferVision(modelId: String): Boolean {

@@ -39,12 +39,26 @@ enum class ThemeMode(val apiValue: String) {
 }
 
 enum class AppLanguage(val code: String, val label: String) {
-    EN("en", "English"),
+    EN("en", "English (US)"),
     FA("fa", "فارسی");
 
     companion object {
         fun fromCode(code: String): AppLanguage =
             entries.firstOrNull { it.code == code } ?: EN
+    }
+}
+
+enum class EffortLevel(val temperature: Float, val index: Int) {
+    LOW(0.2f, 0),
+    BALANCED(0.7f, 1),
+    MAX(1.0f, 2);
+
+    companion object {
+        fun fromTemperature(temperature: Float): EffortLevel = when {
+            temperature <= 0.4f -> LOW
+            temperature <= 0.85f -> BALANCED
+            else -> MAX
+        }
     }
 }
 
@@ -77,19 +91,85 @@ data class ProviderPreset(
     val displayName: String,
     val providerType: ProviderType,
     val defaultBaseUrl: String,
+    val defaultModels: List<String>
+) {
     val defaultModelHint: String
-)
+        get() = defaultModels.joinToString(", ")
+}
 
 val BUILT_IN_PROVIDER_PRESETS = listOf(
-    ProviderPreset("openai", "OpenAI", "OpenAI", ProviderType.OPENAI_COMPATIBLE, "https://api.openai.com/v1", "gpt-4o-mini"),
-    ProviderPreset("anthropic", "Anthropic", "Anthropic", ProviderType.ANTHROPIC, "https://api.anthropic.com", "claude-3-7-sonnet-latest"),
-    ProviderPreset("gemini", "Gemini", "Google Gemini", ProviderType.GEMINI, "https://generativelanguage.googleapis.com", "gemini-2.5-flash"),
-    ProviderPreset("deepseek", "DeepSeek", "DeepSeek", ProviderType.OPENAI_COMPATIBLE, "https://api.deepseek.com/v1", "deepseek-chat"),
-    ProviderPreset("openrouter", "OpenRouter", "OpenRouter", ProviderType.OPENAI_COMPATIBLE, "https://openrouter.ai/api/v1", "openai/gpt-4o-mini"),
-    ProviderPreset("groq", "Groq", "Groq", ProviderType.OPENAI_COMPATIBLE, "https://api.groq.com/openai/v1", "llama-3.3-70b-versatile"),
-    ProviderPreset("mistral", "Mistral", "Mistral AI", ProviderType.OPENAI_COMPATIBLE, "https://api.mistral.ai/v1", "mistral-small-latest"),
-    ProviderPreset("together", "Together", "Together AI", ProviderType.OPENAI_COMPATIBLE, "https://api.together.xyz/v1", "meta-llama/Llama-3.3-70B-Instruct-Turbo"),
-    ProviderPreset("custom", "Custom", "Custom OpenAI Endpoint", ProviderType.OPENAI_COMPATIBLE, "https://", "")
+    ProviderPreset(
+        "openai",
+        "OpenAI",
+        "OpenAI",
+        ProviderType.OPENAI_COMPATIBLE,
+        "https://api.openai.com/v1",
+        listOf("gpt-4o-mini", "gpt-4o", "gpt-4.1-mini")
+    ),
+    ProviderPreset(
+        "anthropic",
+        "Anthropic",
+        "Anthropic",
+        ProviderType.ANTHROPIC,
+        "https://api.anthropic.com",
+        listOf("claude-sonnet-4-20250514", "claude-3-7-sonnet-latest", "claude-3-5-haiku-latest")
+    ),
+    ProviderPreset(
+        "gemini",
+        "Gemini",
+        "Google Gemini",
+        ProviderType.GEMINI,
+        "https://generativelanguage.googleapis.com",
+        listOf("gemini-2.5-flash", "gemini-2.5-pro")
+    ),
+    ProviderPreset(
+        "deepseek",
+        "DeepSeek",
+        "DeepSeek",
+        ProviderType.OPENAI_COMPATIBLE,
+        "https://api.deepseek.com/v1",
+        listOf("deepseek-chat", "deepseek-reasoner")
+    ),
+    ProviderPreset(
+        "openrouter",
+        "OpenRouter",
+        "OpenRouter",
+        ProviderType.OPENAI_COMPATIBLE,
+        "https://openrouter.ai/api/v1",
+        listOf("openai/gpt-4o-mini", "anthropic/claude-3.7-sonnet", "google/gemini-2.5-flash")
+    ),
+    ProviderPreset(
+        "groq",
+        "Groq",
+        "Groq",
+        ProviderType.OPENAI_COMPATIBLE,
+        "https://api.groq.com/openai/v1",
+        listOf("llama-3.3-70b-versatile", "llama-3.1-8b-instant")
+    ),
+    ProviderPreset(
+        "mistral",
+        "Mistral",
+        "Mistral AI",
+        ProviderType.OPENAI_COMPATIBLE,
+        "https://api.mistral.ai/v1",
+        listOf("mistral-small-latest", "mistral-large-latest")
+    ),
+    ProviderPreset(
+        "together",
+        "Together",
+        "Together AI",
+        ProviderType.OPENAI_COMPATIBLE,
+        "https://api.together.xyz/v1",
+        listOf("meta-llama/Llama-3.3-70B-Instruct-Turbo")
+    ),
+    ProviderPreset(
+        "custom",
+        "Custom",
+        "Custom Endpoint",
+        ProviderType.OPENAI_COMPATIBLE,
+        "https://",
+        emptyList()
+    )
 )
 
 data class UserAccount(
@@ -178,7 +258,7 @@ data class ChatMessage(
 )
 
 data class UserSettings(
-    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val themeMode: ThemeMode = ThemeMode.DARK,
     val language: AppLanguage = AppLanguage.EN,
     val defaultSystemPrompt: String = "",
     val temperature: Float = 0.7f,

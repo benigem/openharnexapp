@@ -16,12 +16,16 @@ import com.example.data.remote.LlmStreamEvent
 import com.example.data.repository.ChatStreamUpdate
 import com.example.data.repository.OpenHarnexRepository
 import com.example.data.security.AndroidCryptoVault
+import com.example.domain.model.AiModel
 import com.example.domain.model.AppLanguage
 import com.example.domain.model.ChatMessage
+import com.example.domain.model.EffortLevel
 import com.example.domain.model.MessageRole
 import com.example.domain.model.MessageStatus
+import com.example.domain.model.ProviderConfig
 import com.example.domain.model.ProviderType
 import com.example.domain.model.WorkspaceMode
+import com.example.ui.components.ChatComposer
 import com.example.ui.i18n.stringsFor
 import com.example.ui.screens.AuthScreen
 import com.example.ui.theme.OpenHarnexTheme
@@ -60,7 +64,8 @@ class OpenHarnexRobolectricTests {
     }
 
     @Test
-    fun `DirectLlmClient tests connection, discovers models, and streams SSE for OpenAI-compatible provider`() = runBlocking {
+    fun `DirectLlmClient tests connection, avoids JSON null literal, retries 400 stream_options, and streams SSE`() = runBlocking {
+        var chatAttempt = 0
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/v1/models") { exchange ->
             val auth = exchange.requestHeaders.getFirst("Authorization")
@@ -76,7 +81,18 @@ class OpenHarnexRobolectricTests {
             exchange.responseBody.use { it.write(body) }
         }
         server.createContext("/v1/chat/completions") { exchange ->
+            val reqBody = exchange.requestBody.bufferedReader().readText()
+            chatAttempt += 1
+            if (chatAttempt == 1 && reqBody.contains("stream_options")) {
+                val err = """{"error":{"message":"stream_options unsupported"}}""".toByteArray()
+                exchange.responseHeaders.add("Content-Type", "application/json")
+                exchange.sendResponseHeaders(400, err.size.toLong())
+                exchange.responseBody.use { it.write(err) }
+                return@createContext
+            }
             val sse = buildString {
+                // Verify JSON null content does NOT emit literal "null"
+                append("data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":null}}]}\n\n")
                 append("data: {\"choices\":[{\"delta\":{\"content\":\"Hello \"}}]}\n\n")
                 append("data: {\"choices\":[{\"delta\":{\"content\":\"from OpenHarnex\"}}]}\n\n")
                 append("data: {\"choices\":[],\"usage\":{\"prompt_tokens\":8,\"completion_tokens\":4,\"total_tokens\":12}}\n\n")
@@ -89,7 +105,8 @@ class OpenHarnexRobolectricTests {
         server.start()
 
         try {
-            val baseUrl = "http://127.0.0.1:${server.address.port}"
+            // Pass a full pasted /v1/chat/completions URL to verify URL normalization
+            val baseUrl = "http://127.0.0.1:${server.address.port}/v1/chat/completions/"
             val client = DirectLlmClient()
             val ctx = DirectProviderRequest(
                 providerType = ProviderType.OPENAI_COMPATIBLE,
@@ -123,6 +140,7 @@ class OpenHarnexRobolectricTests {
 
             val text = events.filterIsInstance<LlmStreamEvent.Delta>().joinToString("") { it.text }
             assertEquals("Hello from OpenHarnex", text)
+            assertEquals(2, chatAttempt)
             val usage = events.filterIsInstance<LlmStreamEvent.Usage>().first()
             assertEquals(12, usage.totalTokens)
             assertTrue(events.any { it is LlmStreamEvent.Completed })
@@ -136,7 +154,7 @@ class OpenHarnexRobolectricTests {
     }
 
     @Test
-    fun `repository supports register, encrypted provider, real SSE chat, history isolation, and persistence`() = runBlocking {
+    fun `repository seeds preset models automatically, encrypts provider, and isolates users`() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val db = Room.inMemoryDatabaseBuilder(context, OpenHarnexDatabase::class.java)
             .allowMainThreadQueries()
@@ -166,10 +184,10 @@ class OpenHarnexRobolectricTests {
                 directClient = DirectLlmClient()
             )
 
-            // Register Alice
             val alice = repo.register("alice@test.dev", "Password123!", "Alice", WorkspaceMode.LOCAL_DIRECT, "")
             assertEquals("Alice", alice.displayName)
 
+            // Leave initialModel blank to verify preset models are seeded automatically
             val prov = repo.saveProvider(
                 existingId = null,
                 name = "OpenAI",
@@ -178,10 +196,11 @@ class OpenHarnexRobolectricTests {
                 baseUrl = "http://127.0.0.1:${server.address.port}",
                 apiKey = "sk-alice-secret-1234",
                 customHeaders = emptyMap(),
-                initialModel = "gpt-4o-mini",
+                initialModel = "",
                 isEnabled = true
             )
             assertFalse(prov.apiKeyHint.contains("secret"))
+            assertTrue(repo.models.value.any { it.providerId == prov.id && it.modelId == "gpt-4o-mini" && it.isDefault })
 
             val testResult = repo.testProviderConnection(prov.id)
             assertTrue(testResult.ok)
@@ -232,8 +251,8 @@ class OpenHarnexRobolectricTests {
         }
 
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("auth_email_input").assertIsDisplayed()
-        composeRule.onNodeWithTag("auth_password_input").assertIsDisplayed()
+        composeRule.onNodeWithTag("auth_email_input").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("auth_password_input").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("auth_submit_button").performScrollTo().assertIsDisplayed()
 
         composeRule.onNodeWithTag("auth_tab_register").performScrollTo().performClick()
@@ -245,5 +264,66 @@ class OpenHarnexRobolectricTests {
         composeRule.mainClock.advanceTimeBy(500)
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("auth_backend_url_input").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun `ChatComposer renders custom 2-layer dock and opens custom Model + Effort popover`() {
+        val sampleProvider = ProviderConfig(
+            id = "p1",
+            name = "OpenAI",
+            displayName = "OpenAI",
+            providerType = ProviderType.OPENAI_COMPATIBLE,
+            baseUrl = "https://api.openai.com/v1",
+            apiKeyHint = "sk-...1234"
+        )
+        val sampleModels = listOf(
+            AiModel(id = "m1", providerId = "p1", providerName = "OpenAI", modelId = "gpt-4o", displayName = "GPT-4o", isDefault = true),
+            AiModel(id = "m2", providerId = "p1", providerName = "OpenAI", modelId = "gpt-4o-mini", displayName = "GPT-4o mini")
+        )
+        var chosenEffort = EffortLevel.MAX
+        var chosenModel = "gpt-4o"
+
+        composeRule.setContent {
+            OpenHarnexTheme(darkTheme = true) {
+                ChatComposer(
+                    strings = stringsFor(AppLanguage.EN),
+                    inputText = "",
+                    onInputChange = {},
+                    isStreaming = false,
+                    pendingAttachments = emptyList(),
+                    providers = listOf(sampleProvider),
+                    models = sampleModels,
+                    selectedProviderId = "p1",
+                    selectedModelId = chosenModel,
+                    activeModel = sampleModels.first(),
+                    effortLevel = chosenEffort,
+                    onAttachClick = {},
+                    onRemoveAttachment = {},
+                    onNewChat = {},
+                    onSelectProvider = {},
+                    onSelectModel = { _, m -> chosenModel = m },
+                    onSelectEffort = { chosenEffort = it },
+                    onManageProviders = {},
+                    onSend = {},
+                    onStop = {}
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("chat_attach_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("chat_provider_trigger").assertIsDisplayed()
+        composeRule.onNodeWithTag("chat_plus_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("chat_model_selector").assertIsDisplayed()
+        composeRule.onNodeWithTag("chat_send_button").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("chat_model_selector").performClick()
+        composeRule.mainClock.advanceTimeBy(400)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("model_effort_popover").assertIsDisplayed()
+        composeRule.onNodeWithTag("effort_step_low").performClick()
+        assertEquals(EffortLevel.LOW, chosenEffort)
+        composeRule.onNodeWithTag("popover_model_gpt-4o-mini").performClick()
+        assertEquals("gpt-4o-mini", chosenModel)
     }
 }
