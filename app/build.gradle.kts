@@ -16,8 +16,8 @@ android {
     applicationId = "com.openharnex.android"
     minSdk = 26
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0.0"
+    versionCode = providers.gradleProperty("BUILD_NUMBER").orElse("1").get().toInt()
+    versionName = "1.0." + providers.gradleProperty("BUILD_NUMBER").orElse("1").get()
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
