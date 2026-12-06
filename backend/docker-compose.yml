@@ -1,0 +1,39 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: openharnex
+      POSTGRES_USER: openharnex
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-openharnex_dev_password}
+    ports:
+      - "5432:5432"
+    volumes:
+      - openharnex_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U openharnex -d openharnex"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PORT: 8080
+      NODE_ENV: production
+      DATABASE_URL: postgres://openharnex:${POSTGRES_PASSWORD:-openharnex_dev_password}@postgres:5432/openharnex
+      JWT_SECRET: ${JWT_SECRET:-dev_only_replace_jwt_secret_at_least_32_characters_long}
+      REFRESH_SECRET: ${REFRESH_SECRET:-dev_only_replace_refresh_secret_at_least_32_characters_long}
+      ENCRYPTION_MASTER_KEY: ${ENCRYPTION_MASTER_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
+      CORS_ORIGIN: "*"
+    ports:
+      - "8080:8080"
+
+volumes:
+  openharnex_pg_data:

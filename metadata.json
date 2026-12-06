@@ -1,0 +1,6 @@
+{
+  "name": "OpenHarnex",
+  "description": "Multi-provider AI chat workspace with real-time SSE streaming, custom LLM endpoints, and secure key management.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
