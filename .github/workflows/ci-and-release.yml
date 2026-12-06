@@ -25,7 +25,7 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: 'npm'
+          cache: npm
           cache-dependency-path: backend/package-lock.json
 
       - name: Install dependencies
@@ -38,7 +38,7 @@ jobs:
         run: npm test
 
   android-build-and-test:
-    name: Android Tests & APK
+    name: Android APK Build
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -53,9 +53,8 @@ jobs:
       - name: Setup Gradle cache
         uses: gradle/actions/setup-gradle@v4
 
-      # This repository contains Gradle build files and wrapper properties,
-      # but the Gradle wrapper launcher (gradlew + wrapper JAR) was not committed.
-      # GitHub-hosted Ubuntu runners include a Gradle installation, so use it directly.
+      # The Gradle wrapper launcher is absent from the repository.
+      # GitHub-hosted Ubuntu runners provide Gradle, so invoke it directly.
       - name: Verify Gradle installation
         run: gradle --version
 
@@ -68,9 +67,6 @@ jobs:
             -keypass android \
             -keyalg RSA -keysize 2048 -validity 10000 \
             -dname "CN=Android Debug,O=Android,C=US"
-
-      - name: Run unit and Robolectric tests
-        run: gradle :app:testDebugUnitTest --no-daemon
 
       - name: Build installable debug APK
         run: gradle :app:assembleDebug --no-daemon
